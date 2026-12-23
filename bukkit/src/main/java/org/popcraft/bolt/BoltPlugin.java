@@ -821,7 +821,11 @@ public class BoltPlugin extends JavaPlugin implements BoltAPI {
     @Override
     public Collection<Protection> findProtections(final World world, final BoundingBox boundingBox) {
         final Collection<Protection> protections = new ArrayList<>();
-        bolt.getStore().loadBlockProtections().join().stream()
+        final int minChunkX = (int) Math.floor(boundingBox.getMinX()) >> 4;
+        final int minChunkZ = (int) Math.floor(boundingBox.getMinZ()) >> 4;
+        final int maxChunkX = (int) Math.floor(boundingBox.getMaxX()) >> 4;
+        final int maxChunkZ = (int) Math.floor(boundingBox.getMaxZ()) >> 4;
+        bolt.getStore().loadBlockProtections(world.getName(), minChunkX, minChunkZ, maxChunkX, maxChunkZ).join().stream()
                 .filter(p -> world.getName().equals(p.getWorld()))
                 .filter(p -> boundingBox.contains(p.getX(), p.getY(), p.getZ()))
                 .forEach(protections::add);

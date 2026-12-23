@@ -5,19 +5,24 @@ import org.popcraft.bolt.protection.BlockProtection;
 import org.popcraft.bolt.protection.EntityProtection;
 import org.popcraft.bolt.protection.PendingTransfer;
 import org.popcraft.bolt.util.BlockLocation;
+import org.popcraft.bolt.util.ChunkLocation;
 import org.popcraft.bolt.util.Group;
 import org.popcraft.bolt.util.Metrics;
 
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 public class SimpleProtectionCache implements Store {
     private final Map<BlockLocation, UUID> cachedBlockLocationId = new ConcurrentHashMap<>();
     private final Map<UUID, BlockLocation> cachedBlockIdLocation = new ConcurrentHashMap<>();
     private final Map<UUID, BlockProtection> cachedBlocks = new ConcurrentHashMap<>();
+    private final Map<ChunkLocation, CopyOnWriteArrayList<UUID>> cachedChunkIds = new ConcurrentHashMap<>();
     private final Map<UUID, EntityProtection> cachedEntities = new ConcurrentHashMap<>();
     private final Map<String, Group> cachedGroups = new ConcurrentHashMap<>();
     private final Map<UUID, AccessList> cachedAccessLists = new ConcurrentHashMap<>();
@@ -32,6 +37,7 @@ public class SimpleProtectionCache implements Store {
             cachedBlockLocationId.put(blockLocation, id);
             cachedBlockIdLocation.put(id, blockLocation);
             cachedBlocks.put(id, blockProtection);
+            addToChunk(id, blockLocation);
         });
         backingStore.loadEntityProtections().join().forEach(entityProtection -> cachedEntities.putIfAbsent(entityProtection.getId(), entityProtection));
         backingStore.loadGroups().join().forEach(group -> cachedGroups.putIfAbsent(group.getName(), group));
@@ -53,16 +59,47 @@ public class SimpleProtectionCache implements Store {
     }
 
     @Override
+    public CompletableFuture<Collection<BlockProtection>> loadBlockProtections(String world, int minChunkX, int minChunkZ, int maxChunkX, int maxChunkZ) {
+        final long chunks = (maxChunkX - (long) minChunkX + 1) * (maxChunkZ - (long) minChunkZ + 1);
+        if (chunks > cachedChunkIds.size()) {
+            // Most of the range is empty, so going through every protection is faster
+            return Store.super.loadBlockProtections(world, minChunkX, minChunkZ, maxChunkX, maxChunkZ);
+        }
+        final List<BlockProtection> protections = new ArrayList<>();
+        for (int x = minChunkX; x <= maxChunkX; ++x) {
+            for (int z = minChunkZ; z <= maxChunkZ; ++z) {
+                final List<UUID> ids = cachedChunkIds.get(new ChunkLocation(world, x, z));
+                if (ids == null) {
+                    continue;
+                }
+                for (final UUID id : ids) {
+                    final BlockProtection protection = cachedBlocks.get(id);
+                    if (protection != null) {
+                        protections.add(protection);
+                    }
+                }
+            }
+        }
+        return CompletableFuture.completedFuture(protections);
+    }
+
+    @Override
     public void saveBlockProtection(BlockProtection protection) {
         final UUID id = protection.getId();
         final BlockLocation oldBlockLocation = cachedBlockIdLocation.remove(id);
         if (oldBlockLocation != null) {
-            cachedBlockLocationId.remove(oldBlockLocation);
+            cachedBlockLocationId.remove(oldBlockLocation, id);
         }
         final BlockLocation blockLocation = BlockLocation.fromProtection(protection);
         cachedBlockLocationId.put(blockLocation, id);
         cachedBlockIdLocation.put(id, blockLocation);
         cachedBlocks.put(id, protection);
+        if (oldBlockLocation == null) {
+            addToChunk(id, blockLocation);
+        } else if (!ChunkLocation.fromBlock(oldBlockLocation).equals(ChunkLocation.fromBlock(blockLocation))) {
+            removeFromChunk(id, oldBlockLocation);
+            addToChunk(id, blockLocation);
+        }
         backingStore.saveBlockProtection(protection);
     }
 
@@ -71,7 +108,8 @@ public class SimpleProtectionCache implements Store {
         for (final BlockProtection protection : protections) {
             final BlockLocation oldBlockLocation = cachedBlockIdLocation.remove(protection.getId());
             if (oldBlockLocation != null) {
-                cachedBlockLocationId.remove(oldBlockLocation);
+                cachedBlockLocationId.remove(oldBlockLocation, protection.getId());
+                removeFromChunk(protection.getId(), oldBlockLocation);
             }
         }
         for (final BlockProtection protection : protections) {
@@ -80,6 +118,7 @@ public class SimpleProtectionCache implements Store {
             cachedBlockLocationId.put(blockLocation, id);
             cachedBlockIdLocation.put(id, blockLocation);
             cachedBlocks.put(id, protection);
+            addToChunk(id, blockLocation);
         }
         backingStore.saveBlockProtections(protections);
     }
@@ -87,11 +126,28 @@ public class SimpleProtectionCache implements Store {
     @Override
     public void removeBlockProtection(BlockProtection protection) {
         final UUID id = protection.getId();
-        final BlockLocation blockLocation = BlockLocation.fromProtection(protection);
-        cachedBlockLocationId.remove(blockLocation);
-        cachedBlockIdLocation.remove(id);
+        final BlockLocation blockLocation = cachedBlockIdLocation.remove(id);
         cachedBlocks.remove(id);
+        if (blockLocation != null) {
+            cachedBlockLocationId.remove(blockLocation, id);
+            removeFromChunk(id, blockLocation);
+        }
         backingStore.removeBlockProtection(protection);
+    }
+
+    private void addToChunk(UUID id, BlockLocation blockLocation) {
+        cachedChunkIds.compute(ChunkLocation.fromBlock(blockLocation), (chunk, ids) -> {
+            final CopyOnWriteArrayList<UUID> chunkIds = ids == null ? new CopyOnWriteArrayList<>() : ids;
+            chunkIds.addIfAbsent(id);
+            return chunkIds;
+        });
+    }
+
+    private void removeFromChunk(UUID id, BlockLocation blockLocation) {
+        cachedChunkIds.computeIfPresent(ChunkLocation.fromBlock(blockLocation), (chunk, ids) -> {
+            ids.remove(id);
+            return ids.isEmpty() ? null : ids;
+        });
     }
 
     @Override

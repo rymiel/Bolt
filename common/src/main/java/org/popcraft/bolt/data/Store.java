@@ -16,6 +16,20 @@ public interface Store {
 
     CompletableFuture<Collection<BlockProtection>> loadBlockProtections();
 
+    /**
+     * Loads the block protections within a range of chunks. All bounds are inclusive.
+     */
+    default CompletableFuture<Collection<BlockProtection>> loadBlockProtections(String world, int minChunkX, int minChunkZ, int maxChunkX, int maxChunkZ) {
+        return loadBlockProtections().thenApply(protections -> protections.stream()
+                .filter(protection -> {
+                    final int chunkX = protection.getX() >> 4;
+                    final int chunkZ = protection.getZ() >> 4;
+                    return chunkX >= minChunkX && chunkX <= maxChunkX && chunkZ >= minChunkZ && chunkZ <= maxChunkZ
+                            && world.equals(protection.getWorld());
+                })
+                .toList());
+    }
+
     void saveBlockProtection(BlockProtection protection);
 
     default void saveBlockProtections(Collection<BlockProtection> protections) {
