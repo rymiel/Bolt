@@ -57,7 +57,7 @@ public class SimpleProtectionCache implements Store {
         final UUID id = protection.getId();
         final BlockLocation oldBlockLocation = cachedBlockIdLocation.remove(id);
         if (oldBlockLocation != null) {
-            cachedBlockLocationId.remove(oldBlockLocation);
+            cachedBlockLocationId.remove(oldBlockLocation, id);
         }
         final BlockLocation blockLocation = BlockLocation.fromProtection(protection);
         cachedBlockLocationId.put(blockLocation, id);
@@ -71,7 +71,7 @@ public class SimpleProtectionCache implements Store {
         for (final BlockProtection protection : protections) {
             final BlockLocation oldBlockLocation = cachedBlockIdLocation.remove(protection.getId());
             if (oldBlockLocation != null) {
-                cachedBlockLocationId.remove(oldBlockLocation);
+                cachedBlockLocationId.remove(oldBlockLocation, protection.getId());
             }
         }
         for (final BlockProtection protection : protections) {
@@ -87,9 +87,10 @@ public class SimpleProtectionCache implements Store {
     @Override
     public void removeBlockProtection(BlockProtection protection) {
         final UUID id = protection.getId();
-        final BlockLocation blockLocation = BlockLocation.fromProtection(protection);
-        cachedBlockLocationId.remove(blockLocation);
-        cachedBlockIdLocation.remove(id);
+        final BlockLocation blockLocation = cachedBlockIdLocation.remove(id);
+        if (blockLocation != null) {
+            cachedBlockLocationId.remove(blockLocation, id);
+        }
         cachedBlocks.remove(id);
         backingStore.removeBlockProtection(protection);
     }
